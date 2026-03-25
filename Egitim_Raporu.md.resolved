@@ -1,0 +1,24 @@
+# CAPTCHA CRNN Yapay Zeka Modeli Eğitim Raporu
+
+**Tarih:** 24 Mart 2026
+**Proje Dosyası:** `captcha_model.pth`
+
+---
+
+## 1. Gerçekleştirilen Geliştirmeler ve Çözümler
+
+### A. Mükemmeliyetçi Performans İzleme ve Kaydetme
+* Model eskiden sadece Hata Payı (Loss) ölçüyordu. Koda özel bir `CTC Decoder` fonksiyonu ekleyerek **Başarı Oranı (Accuracy, %)** ölçülmesini de ekledik.
+* Modele **Erken Durdurma (Early Stopping)** mekanizması (Sabır limiti: 5) eklendi. Eğitim 50 tur dönerken, eğer model 5 kez üst üste performansını artıramazsa, "En iyi anındaki performansı" yakalayıp `captcha_model.pth` adıyla diske kaydederek enerjiden devasa tasarruf sağlandı.
+* Loss ve Accuracy'nin zamanla nasıl değiştiğini görmek için `matplotlib` kodlaması yapıldı, eğitimin bitişinde `egitim_grafikleri.png` resmi otomatik oluşturmaya programlandı.
+
+### B. Tam Performanslı GPU (CUDA) Ortamının Yeniden İnşası
+* Sistemde bulunan **NVIDIA GeForce RTX 5060** ekran kartını sisteme tanıtamayan sorunlu, eksik veya deneme sürümü olan Python 3.14 yüzünden ilerleyemeyen yapıyı sildik.
+* İzole bir Sanal Klasör (Virtual Environment - `venv`) yaratarak resmi kanallardan tamamen CUDA uyumlu (2.5 GB boyutlarında) "CUDA 11.8 PyTorch" sürümü kurularak sistemin ışık hızındaki gerçek potansiyeline kavuşması sağlandı.
+
+### C. Model (CRNN) Zekasının Düzeltilmesi
+* **Piksel Tahribatı Düzeltildi:** Mevcut görsellerin orijinalliklerini bozmamak amacıyla o kaba 320x80 resim boyutlandırması uyumlu olacak şekilde, orantıya saygı duyan **168x80** formatına indirgendi ve sistemdeki körlük çözüldü.
+* **Öğrenme Hızı Düzeltildi :** `Adam` aracı için tam bir eziyet olan yüksek Öğrenme Oranı (`lr`: 0.01) **0.001**'e düşürüldü.
+* **Şok Dalgaları Düzeltildi:** Görüntü filtreleme katmanlarında yaşanan dev sinyal dalgalanmalarını dindiren profesyonel **Batch Normalization (`BatchNorm2d`)** süzgeçleri modeldeki her ağın arasına milimetrik olarak yerleştirildi. Böylece makinenin hafıza kaybı yaşaması engellendi.
+
+
