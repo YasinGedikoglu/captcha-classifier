@@ -41,8 +41,14 @@ except Exception as e:
 
 @app.get("/")
 def home():
-    """Ana sayfayı (index.html) döner."""
-    return FileResponse(os.path.join(os.path.dirname(__file__), "index.html"))
+    return FileResponse(os.path.join(os.path.dirname(__file__), "web", "index.html"))
+
+@app.get("/{filename}")
+def serve_static(filename: str):
+    file_path = os.path.join(os.path.dirname(__file__), "web", filename)
+    if os.path.exists(file_path) and os.path.isfile(file_path):
+        return FileResponse(file_path)
+    raise HTTPException(status_code=404)
 
 @app.post("/api/v1/solve")
 async def solve_captcha(file: UploadFile = File(...)):
