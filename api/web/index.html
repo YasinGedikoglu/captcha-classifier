@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Yapay Zeka CAPTCHA Çözücü</title>
+    <meta name="description" content="PyTorch CRNN modeli ile eğitilmiş yapay zeka destekli CAPTCHA çözücü arayüzü.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <div class="badge">🤖 PyTorch CRNN Modeli</div>
+        <h1>Yapay Zeka<br>CAPTCHA Çözücü</h1>
+        <p>Eğitilmiş modelinize bir CAPTCHA görseli gönderin,<br>yapay zeka içindeki rakamları otomatik okusun.</p>
+    </header>
+
+    <div class="card">
+        <!-- YÜKLEME ALANI -->
+        <div class="upload-area" id="upload-area">
+            <div class="upload-icon">📂</div>
+            <h3>Resim yüklemek için tıklayın</h3>
+            <p>ya da buraya <span>sürükleyip bırakın</span></p>
+            <p style="margin-top:0.5rem;">PNG, JPG, JPEG dosyaları kabul edilir</p>
+        </div>
+        <input type="file" id="fileInput" accept="image/png, image/jpeg, image/jpg">
+
+        <div id="preview-section">
+            <p class="preview-label">Seçilen Görsel</p>
+            <img id="preview-img" src="#" alt="CAPTCHA önizlemesi">
+            <div id="filename-tag">dosya_adi.jpg</div>
+        </div>
+
+        <button id="solve-btn" onclick="solve()" disabled>
+            Görsel Seçin
+        </button>
+
+        <div id="result-box">
+            <p class="result-label">Tahmin Sonucu</p>
+            <div id="result-text">—</div>
+            <p class="result-sub" id="result-sub"></p>
+        </div>
+    </div>
+
+    <footer>
+        API Dokümantasyonu: <a href="/docs" target="_blank">/docs</a> &nbsp;·&nbsp;
+        Model: CRNN + CTC Loss &nbsp;·&nbsp;
+        Framework: FastAPI v1
+    </footer>
+</div>
+
+
+<script src="javascipt.js"></script>
+</body>
+</html>
