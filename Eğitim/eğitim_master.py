@@ -1,5 +1,9 @@
-import os
 import glob
+import random
+import re
+import os
+import sys
+from tqdm import tqdm
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -11,35 +15,29 @@ import numpy as np
 import random
 import re
 
-# CUDA Hızlandırma Ayarı
-os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
-
 # --- 1. CONFIG (AYARLAR) ---
 config = {
     "img_width": 168,
     "img_height": 80,
-    "batch_size": 32, 
+    "batch_size": 64, 
     "epochs": 100, 
-    "patience": 5,
-    "lr": 0.0005,
+    "patience": 10,
+    "lr": 0.0002,
     "hidden_size": 256,
     "cnn_out_channels": 128,
     "chars": "0123456789",
     "split": {
-        "train": 0.70,
-        "val": 0.15,
-        "test": 0.15
+        "train": 0.80,
+        "val": 0.10,
+        "test": 0.10
     },
-    "dataset_path": r"C:\Users\enes2\Documents\Yasin\captcha_datasets\geometric_distortion\rotation\*.jpg",
+    "dataset_path": r"C:\Users\enes2\Documents\Yasin\captcha_datasets\geometric_distortion\combined\*.jpg",
     "model_dir": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "model"),
     "device": "cuda" if torch.cuda.is_available() else "cpu"
 }
 
 if config["device"] == "cuda":
     torch.backends.cudnn.benchmark = True
-
-print(f"--- Eğitim Sistemi Başlatıldı ---")
-print(f"Cihaz: {config['device']}")
 
 # Karakter Eşleme
 char_to_idx = {char: i + 1 for i, char in enumerate(config["chars"])}
@@ -51,19 +49,19 @@ def get_model_paths(model_dir):
         os.makedirs(model_dir)
         print(f"   [!] Klasör oluşturuldu: {model_dir}")
         
-    files = glob.glob(os.path.join(model_dir, "model_v*.pth"))
+    files = glob.glob(os.path.join(model_dir, "*v*.pth"))
     versions = []
     for f in files:
-        match = re.search(r'model_v(\d+)\.pth', os.path.basename(f))
+        match = re.search(r'v(\d+)\.pth', os.path.basename(f))
         if match:
             versions.append(int(match.group(1)))
             
     if not versions:
-        return None, os.path.join(model_dir, "model_v1.pth"), 1
+        return None, os.path.join(model_dir, "captcha_model_v1.pth"), 1
         
     max_v = max(versions)
-    latest_file = os.path.join(model_dir, f"model_v{max_v}.pth")
-    next_file = os.path.join(model_dir, f"model_v{max_v + 1}.pth")
+    latest_file = os.path.join(model_dir, f"captcha_model_v{max_v}.pth")
+    next_file = os.path.join(model_dir, f"captcha_model_v{max_v + 1}.pth")
     return latest_file, next_file, max_v + 1
 
 # --- 2. DATASET (VERİ SETİ) ---
@@ -144,6 +142,10 @@ def decode_labels(labels, label_lens, idx_to_char):
 
 # --- 4. ANA ÇALIŞTIRICI ---
 if __name__ == "__main__":
+    # Windows paralel okuma için optimize et
+    print(f"--- Eğitim Sistemi Başlatıldı ---")
+    print(f"Cihaz: {config['device']}")
+
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -176,9 +178,13 @@ if __name__ == "__main__":
         transforms.Normalize((0.5,), (0.5,))
     ])
 
-    train_loader = DataLoader(OCRDataset(train_files, tf), batch_size=config["batch_size"], shuffle=True, collate_fn=collate_fn)
-    val_loader = DataLoader(OCRDataset(val_files, tf), batch_size=config["batch_size"], shuffle=False, collate_fn=collate_fn)
-    test_loader = DataLoader(OCRDataset(test_files, tf), batch_size=config["batch_size"], shuffle=False, collate_fn=collate_fn)
+    # Veri yükleme hızını GPU hızına yetiştirmek için paralel okuma
+    train_loader = DataLoader(OCRDataset(train_files, tf), batch_size=config["batch_size"], 
+                              shuffle=True, collate_fn=collate_fn, num_workers=4, pin_memory=True)
+    val_loader = DataLoader(OCRDataset(val_files, tf), batch_size=config["batch_size"], 
+                            shuffle=False, collate_fn=collate_fn, num_workers=4, pin_memory=True)
+    test_loader = DataLoader(OCRDataset(test_files, tf), batch_size=config["batch_size"], 
+                             shuffle=False, collate_fn=collate_fn, num_workers=2, pin_memory=True)
 
     model = CRNN(len(config["chars"]), config["hidden_size"], config["cnn_out_channels"]).to(config["device"])
 
@@ -190,7 +196,8 @@ if __name__ == "__main__":
     else:
         print("\n[!] Klasörde model bulunamadı. Eğitime v1 olarak SIFIRDAN başlanıyor...")
 
-    criterion = nn.CTCLoss(blank=0, zero_infinity=True).to("cpu")
+    # Kayıp fonksiyonunu kesin olarak GPU'ya kilitliyoruz
+    criterion = nn.CTCLoss(blank=0, zero_infinity=True).to(config["device"])
     optimizer = optim.Adam(model.parameters(), lr=config["lr"])
 
     train_losses, val_losses, val_accs = [], [], []
@@ -201,19 +208,29 @@ if __name__ == "__main__":
     for epoch in range(config["epochs"]):
         model.train()
         t_loss = 0
-        for imgs, labels, label_lens in train_loader:
-            imgs = imgs.to(config["device"])
-            out = model(imgs).cpu()
-            in_lens = torch.full((out.size(1),), out.size(0), dtype=torch.long)
-            
-            if out.size(0) < max(label_lens): continue
-            
-            loss = criterion(out, labels.cpu(), in_lens, label_lens.cpu())
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-            optimizer.step()
-            t_loss += loss.item()
+        train_pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{config['epochs']} [Eğitim]")
+        for imgs, labels, label_lens in train_pbar:
+            try:
+                imgs = imgs.to(config["device"])
+                labels = labels.to(config["device"])
+                label_lens = label_lens.to(config["device"])
+                
+                out = model(imgs) # Sonuç kesinlikle GPU'da
+                in_lens = torch.full((out.size(1),), out.size(0), dtype=torch.long).to(config["device"])
+                
+                if out.size(0) < max(label_lens): continue
+                
+                loss = criterion(out, labels, in_lens, label_lens)
+                optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0) # Güvenli sınır
+                optimizer.step()
+                t_loss += loss.item()
+                
+                train_pbar.set_postfix({"loss": f"{loss.item():.4f}"})
+            except KeyboardInterrupt:
+                print("\n[!] Durduruldu.")
+                sys.exit(0)
 
         model.eval()
         v_loss, correct, total_val = 0, 0, 0
