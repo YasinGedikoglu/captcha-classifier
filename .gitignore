@@ -1,5 +1,6 @@
 # Virtual Environment
 venv/
+venv_mac/
 .env
 
 # Python Cache

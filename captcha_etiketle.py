@@ -16,7 +16,7 @@ import io
 import numpy as np
 import tkinter as tk
 
-KAYIT_KLASORU = r"C:\Users\enes2\Documents\Yasin\captcha_veriseti"
+KAYIT_KLASORU = os.path.join(os.path.dirname(os.path.abspath(__file__)), "captcha_veriseti")
 URL           = "https://nedirnasilneden.com/themes/nnn/captcha.php"
 HEDEF_ADET    = 10
 
