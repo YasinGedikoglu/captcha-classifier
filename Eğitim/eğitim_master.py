@@ -21,10 +21,15 @@ config = {
     "img_height": 80,
     "batch_size": 64, 
     "epochs": 100, 
-    "patience": 10,
-    "lr": 0.0002,
+    "patience": 15,      
+    "lr": 0.0003,             # Başlangıç öğrenme hızı
+    "min_lr": 1e-6,           # Minimum öğrenme hızı sınırı
+    "weight_decay": 1e-4,     # L2 Regularizasyon
     "hidden_size": 256,
+    "num_lstm_layers": 2,     # Daha derin LSTM
+    "dropout": 0.3,           # Dropout oranı
     "cnn_out_channels": 128,
+    "grad_clip": 0.5,         # Gradient clipping sınırı
     "chars": "0123456789",
     "split": {
         "train": 0.80,
@@ -101,15 +106,25 @@ def collate_fn(batch):
 
 # --- 3. CRNN MODEL (MİMARİ) ---
 class CRNN(nn.Module):
-    def __init__(self, num_chars, hidden_size, cnn_out):
+    def __init__(self, num_chars, hidden_size, cnn_out, num_lstm_layers=2, dropout=0.3):
         super(CRNN, self).__init__()
         self.cnn = nn.Sequential(
             nn.Conv2d(1, 64, 3, 1, 1), nn.BatchNorm2d(64), nn.ReLU(), nn.MaxPool2d(2, 2),
+            nn.Dropout2d(dropout * 0.5),  # CNN'de hafif dropout
             nn.Conv2d(64, 128, 3, 1, 1), nn.BatchNorm2d(128), nn.ReLU(), nn.MaxPool2d((2, 1)),
+            nn.Dropout2d(dropout * 0.5),
             nn.Conv2d(128, 256, 3, 1, 1), nn.BatchNorm2d(256), nn.ReLU(), nn.MaxPool2d((2, 1)),
+            nn.Dropout2d(dropout),
             nn.Conv2d(256, cnn_out, 3, 1, 1), nn.BatchNorm2d(cnn_out), nn.ReLU()
         )
-        self.rnn = nn.LSTM(cnn_out * 10, hidden_size, bidirectional=True, batch_first=True)
+        self.rnn = nn.LSTM(
+            cnn_out * 10, hidden_size, 
+            num_layers=num_lstm_layers,    # Çok katmanlı LSTM
+            bidirectional=True, 
+            batch_first=True,
+            dropout=dropout if num_lstm_layers > 1 else 0  # LSTM katmanları arası dropout
+        )
+        self.dropout = nn.Dropout(dropout)  # FC öncesi dropout
         self.fc = nn.Linear(hidden_size * 2, num_chars + 1)
 
     def forward(self, x):
@@ -117,6 +132,7 @@ class CRNN(nn.Module):
         b, c, h, w = x.size()
         x = x.permute(0, 3, 1, 2).reshape(b, w, c * h)
         x, _ = self.rnn(x)
+        x = self.dropout(x)  # RNN çıkışına dropout uygula
         return self.fc(x).log_softmax(2).permute(1, 0, 2)
 
 # Yardimci Fonksiyonlar
@@ -186,19 +202,41 @@ if __name__ == "__main__":
     test_loader = DataLoader(OCRDataset(test_files, tf), batch_size=config["batch_size"], 
                              shuffle=False, collate_fn=collate_fn, num_workers=2, pin_memory=True)
 
-    model = CRNN(len(config["chars"]), config["hidden_size"], config["cnn_out_channels"]).to(config["device"])
+    model = CRNN(
+        len(config["chars"]), config["hidden_size"], config["cnn_out_channels"],
+        num_lstm_layers=config["num_lstm_layers"], dropout=config["dropout"]
+    ).to(config["device"])
+
+    # Kayıp fonksiyonunu kesin olarak GPU'ya kilitliyoruz
+    criterion = nn.CTCLoss(blank=0, zero_infinity=True).to(config["device"])
+    optimizer = optim.AdamW(model.parameters(), lr=config["lr"], weight_decay=config["weight_decay"])
+    
+    # Learning Rate Scheduler — doğrulama kaybı düşmezse LR'yi otomatik azalt
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min', factor=0.5, patience=3, 
+        min_lr=config["min_lr"]
+    )
 
     # --- MODEL YÜKLEME ---
     if load_path:
         print(f"\n[+] Mevcut max versiyon bulundu: '{os.path.basename(load_path)}'")
         print(f"    Eğitime buradan devam ediliyor. Yeni kaydedilecek: '{os.path.basename(save_path)}'")
-        model.load_state_dict(torch.load(load_path, map_location=config["device"]))
+        checkpoint = torch.load(load_path, map_location=config["device"])
+        # Checkpoint hem model hem optimizer durumu içeriyorsa yükle
+        if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+            model.load_state_dict(checkpoint['model_state_dict'])
+            if 'optimizer_state_dict' in checkpoint:
+                optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+                print("   [+] Optimizer durumu da yüklendi.")
+            if 'scheduler_state_dict' in checkpoint:
+                scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+                print("   [+] Scheduler durumu da yüklendi.")
+        else:
+            # Eski format — sadece model ağırlıkları
+            model.load_state_dict(checkpoint)
+            print("   [i] Eski format checkpoint — sadece ağırlıklar yüklendi.")
     else:
         print("\n[!] Klasörde model bulunamadı. Eğitime v1 olarak SIFIRDAN başlanıyor...")
-
-    # Kayıp fonksiyonunu kesin olarak GPU'ya kilitliyoruz
-    criterion = nn.CTCLoss(blank=0, zero_infinity=True).to(config["device"])
-    optimizer = optim.Adam(model.parameters(), lr=config["lr"])
 
     train_losses, val_losses, val_accs = [], [], []
     best_val_loss = float('inf')
@@ -223,7 +261,7 @@ if __name__ == "__main__":
                 loss = criterion(out, labels, in_lens, label_lens)
                 optimizer.zero_grad()
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0) # Güvenli sınır
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config["grad_clip"]) # Daha sıkı gradient clipping
                 optimizer.step()
                 t_loss += loss.item()
                 
@@ -255,13 +293,24 @@ if __name__ == "__main__":
         val_losses.append(avg_val_loss)
         val_accs.append(val_acc)
 
-        print(f"Epoch {epoch+1:3d} | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f} | Val Acc: %{val_acc:.2f}")
+        current_lr = optimizer.param_groups[0]['lr']
+        print(f"Epoch {epoch+1:3d} | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f} | Val Acc: %{val_acc:.2f} | LR: {current_lr:.2e}")
+
+        # Scheduler: Doğrulama kaybına göre LR'yi otomatik azalt
+        scheduler.step(avg_val_loss)
 
         # Erken Durdurma ve Model Kaydı
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             epochs_no_improve = 0
-            torch.save(model.state_dict(), save_path)
+            # Model + Optimizer + Scheduler durumlarını birlikte kaydet
+            torch.save({
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'scheduler_state_dict': scheduler.state_dict(),
+                'epoch': epoch,
+                'best_val_loss': best_val_loss,
+            }, save_path)
             print(f"   [+] Yeni en iyi skor! Model '{os.path.basename(save_path)}' olarak güncellendi.")
         else:
             epochs_no_improve += 1
@@ -275,7 +324,11 @@ if __name__ == "__main__":
     print("="*40)
     
     if os.path.exists(save_path):
-        model.load_state_dict(torch.load(save_path, map_location=config["device"]))
+        checkpoint = torch.load(save_path, map_location=config["device"])
+        if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+            model.load_state_dict(checkpoint['model_state_dict'])
+        else:
+            model.load_state_dict(checkpoint)
     model.eval()
     
     test_correct, test_total = 0, 0
